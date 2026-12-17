@@ -18,6 +18,7 @@ all = { level = "warn", priority = -1 }
 ohmympeg-core = { path = "crates/ohmympeg-core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "d1228b97d18933e75976ef938f539807dfa666eb", default-features = false, features = [
     "accessibility",
+    "animated",
     "avif",
     "bmp",
     "desktop-shell",
@@ -27,6 +28,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d1228b97d18933e75976e
     "ico",
     "jpeg",
     "layer-effects",
+    "macos-media",
     "macos-standard-menus",
     "native-file-dialog",
     "partial-damage",
