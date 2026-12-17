@@ -63,7 +63,7 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
                             .hover_fill(p.pill_hover)
                             .press_scale(0.94)
                             .motion(motion::SNAPPY)
-                            .help("Previous image")
+                            .help("Previous file")
                             .help_keys(["←"])
                             .on_press(|st: &mut AppState, tx: &mut Tx| {
                                 st.apply(Command::SelectPrev, tx);
@@ -83,7 +83,7 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
                             .hover_fill(p.pill_hover)
                             .press_scale(0.94)
                             .motion(motion::SNAPPY)
-                            .help("Next image")
+                            .help("Next file")
                             .help_keys(["→"])
                             .on_press(|st: &mut AppState, tx: &mut Tx| {
                                 st.apply(Command::SelectNext, tx);
@@ -169,7 +169,7 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
 
     let mut right = row().items_center().gap(5.0).no_window_drag();
 
-    if s.current_item().and_then(QueueItem::converted).is_some() {
+    if s.current_item().is_some_and(QueueItem::has_visual_comparison) {
         let mut seg = row()
             .key("view-mode-switch")
             .items_center()
@@ -184,7 +184,8 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
             let shortcut = match idx {
                 0 => "1",
                 1 => "2",
-                _ => "3",
+                2 => "3",
+                _ => "4",
             };
             let mut btn = el()
                 .key(format!("mode-{}", mode.label().to_ascii_lowercase()))
@@ -247,7 +248,7 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
             .child(
                 toggle_pill("+", false, p)
                     .key("add-files-btn")
-                    .help("Add images")
+                    .help("Add files")
                     .help_keys(["⌘O"])
                     .on_press(|st: &mut AppState, tx: &mut Tx| {
                         st.apply(Command::OpenDialog, tx);
@@ -266,7 +267,7 @@ pub(super) fn titlebar(s: &AppState, p: &Palette) -> El {
         right = right.child(
             toggle_pill("Open", false, p)
                 .key("open-btn")
-                .help("Open images")
+                .help("Open files")
                 .help_keys(["⌘O"])
                 .on_press(|st: &mut AppState, tx: &mut Tx| {
                     st.apply(Command::OpenDialog, tx);

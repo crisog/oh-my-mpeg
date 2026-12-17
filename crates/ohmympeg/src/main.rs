@@ -1,4 +1,5 @@
-//! ohmympeg: native macOS GPU image conversion studio wrapping local `ffmpeg` and `cwebp`.
+//! ohmympeg: native macOS GPU image and video conversion studio wrapping local `ffmpeg`,
+//! `cwebp`, `zip`, and `tar`.
 
 mod command;
 mod state;
@@ -81,7 +82,12 @@ fn poll(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(cmd) = key_to_command(ev, !s.queue.is_empty(), s.queue.len() > 1) else {
+    let Some(cmd) = key_to_command(
+        ev,
+        !s.queue.is_empty(),
+        s.queue.len() > 1,
+        s.current_has_video_player(),
+    ) else {
         return false;
     };
     s.apply(cmd, tx)
@@ -122,9 +128,23 @@ fn print_toolchain_probe() {
             .as_ref()
             .map_or_else(|| "not found".to_owned(), |p| p.display().to_string())
     );
-    println!("formats:");
-    for fmt in OutputFormat::ALL {
+    println!(
+        "archive: zip={}  tar={}",
+        tc.zip
+            .as_ref()
+            .map_or_else(|| "not found".to_owned(), |p| p.display().to_string()),
+        tc.tar
+            .as_ref()
+            .map_or_else(|| "not found".to_owned(), |p| p.display().to_string()),
+    );
+    println!("image formats:");
+    for fmt in OutputFormat::IMAGE_ALL {
         let status = if tc.supports(fmt) { "ready" } else { "missing" };
-        println!("  {:4}  {:7}  {}", fmt.label(), status, tc.encoder_note(fmt));
+        println!("  {:6}  {:7}  {}", fmt.label(), status, tc.encoder_note(fmt));
+    }
+    println!("video / audio / frame formats:");
+    for fmt in OutputFormat::VIDEO_ALL {
+        let status = if tc.supports(fmt) { "ready" } else { "missing" };
+        println!("  {:6}  {:7}  {}", fmt.label(), status, tc.encoder_note(fmt));
     }
 }

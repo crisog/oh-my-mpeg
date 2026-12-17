@@ -146,6 +146,26 @@ pub(super) fn make_sample_image(
     height: u32,
     compressed_look: bool,
 ) -> Image {
+    make_sample_surface(cache, width, height, compressed_look, true)
+}
+
+/// Opaque widescreen gradient + orb poster frame for headless video scenes.
+pub(super) fn make_sample_video_poster(
+    cache: &ImageCache,
+    width: u32,
+    height: u32,
+    compressed_look: bool,
+) -> Image {
+    make_sample_surface(cache, width, height, compressed_look, false)
+}
+
+fn make_sample_surface(
+    cache: &ImageCache,
+    width: u32,
+    height: u32,
+    compressed_look: bool,
+    alpha_cutout: bool,
+) -> Image {
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     for (idx, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (idx as u32) % width;
@@ -167,7 +187,11 @@ pub(super) fn make_sample_image(
             b = b * (1.0 - glow) + 153.0 * glow;
         }
 
-        let corner_alpha = if u < 0.11 && v < 0.15 { 0u8 } else { 255u8 };
+        let corner_alpha = if alpha_cutout && u < 0.11 && v < 0.15 {
+            0u8
+        } else {
+            255u8
+        };
         if compressed_look {
             r = (r * 1.07).min(255.0);
             g = (g * 1.03).min(255.0);
@@ -185,6 +209,10 @@ struct Icons {
     flip_v: Path,
     split_arrows: Path,
     drag_grip: Path,
+    play: Path,
+    pause: Path,
+    volume_on: Path,
+    volume_off: Path,
 }
 
 fn icons() -> &'static Icons {
@@ -200,6 +228,10 @@ fn icons() -> &'static Icons {
         flip_v: Path::from_svg("M 3 9 H 15 M 6 5.5 L 9 2.5 L 12 5.5 M 6 12.5 L 9 15.5 L 12 12.5"),
         split_arrows: Path::from_svg("M 8 6 L 4.5 9 L 8 12 M 12 6 L 15.5 9 L 12 12"),
         drag_grip: Path::from_svg("M 5 5 H 5.5 M 9.5 5 H 10 M 5 9 H 5.5 M 9.5 9 H 10 M 5 13 H 5.5 M 9.5 13 H 10"),
+        play: Path::from_svg("M 4.5 3 L 12.5 8 L 4.5 13 Z"),
+        pause: Path::from_svg("M 5 3.5 V 12.5 M 11 3.5 V 12.5"),
+        volume_on: Path::from_svg("M 2.5 6.2 H 5.5 L 9 3.5 V 12.5 L 5.5 9.8 H 2.5 Z M 11.5 5.8 C 12.8 7 12.8 9 11.5 10.2 M 13.3 4.2 C 15.4 6.3 15.4 9.7 13.3 11.8"),
+        volume_off: Path::from_svg("M 2.5 6.2 H 5.5 L 9 3.5 V 12.5 L 5.5 9.8 H 2.5 Z M 11.5 6 L 15 10 M 15 6 L 11.5 10"),
     })
 }
 
@@ -225,4 +257,20 @@ pub(super) fn split_arrows_icon(color: Color) -> Shape {
 
 pub(super) fn drag_grip_icon(color: Color) -> Shape {
     Shape::new().stroke_path(&icons().drag_grip, 2.2, LineCap::Round, color)
+}
+
+pub(super) fn play_icon(color: Color) -> Shape {
+    Shape::new().fill_path(&icons().play, color)
+}
+
+pub(super) fn pause_icon(color: Color) -> Shape {
+    Shape::new().stroke_path(&icons().pause, 2.0, LineCap::Round, color)
+}
+
+pub(super) fn volume_on_icon(color: Color) -> Shape {
+    Shape::new().stroke_path(&icons().volume_on, 1.4, LineCap::Round, color)
+}
+
+pub(super) fn volume_off_icon(color: Color) -> Shape {
+    Shape::new().stroke_path(&icons().volume_off, 1.4, LineCap::Round, color)
 }

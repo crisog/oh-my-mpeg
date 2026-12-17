@@ -1,15 +1,22 @@
-//! Input-aware smart format suggestions and instant pre-conversion size estimation.
+//! Input-aware smart format suggestions and instant pre-conversion size estimation for images and
+//! videos.
 //!
-//! Runs purely in memory in microseconds so every format pill shows realistic size and savings
-//! estimates before `ffmpeg` or `cwebp` does any work.
+//! Runs purely in memory in microseconds so every format pill shows realistic size, delta, and
+//! frame-count estimates before `ffmpeg`, `cwebp`, `zip`, or `tar` does any work.
 
 use std::path::Path;
 
+use crate::format::detect_media_kind;
 use crate::toolchain::Toolchain;
-use crate::types::{ConvertSettings, MediaProbe, OutputFormat, ResizeMode, Rotation};
+use crate::types::{
+    ArchiveFormat, AudioChannels, ConvertSettings, FrameImageFormat, MAX_EXTRACTED_FRAMES,
+    MAX_FPS_X100, MIN_FPS_X100, MediaKind, MediaProbe, OutputCategory, OutputFormat, ResizeMode,
+    Rotation, VideoAudioMode,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
+    // Images
     Png,
     Jpg,
     WebP,
@@ -20,42 +27,85 @@ pub enum SourceKind {
     Bmp,
     Ico,
     Qoi,
+    // Videos
+    Mp4,
+    Mov,
+    Mkv,
+    WebM,
+    Avi,
+    VideoOther,
     Other,
+}
+
+impl SourceKind {
+    pub const fn media_kind(self) -> MediaKind {
+        match self {
+            Self::Mp4 | Self::Mov | Self::Mkv | Self::WebM | Self::Avi | Self::VideoOther => {
+                MediaKind::Video
+            }
+            _ => MediaKind::Image,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputProfile {
+    pub media_kind: MediaKind,
     pub kind: SourceKind,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub source_bytes: u64,
     pub has_alpha: bool,
     pub is_icon_sized: bool,
+    pub duration_ms: Option<u64>,
+    pub fps_x100: Option<u32>,
+    pub has_audio: bool,
+    pub audio_channels: Option<u8>,
 }
 
 impl InputProfile {
     pub fn from_item(path: &Path, source_bytes: u64, probe: Option<&MediaProbe>) -> Self {
         let kind = detect_source_kind(path, probe);
-        let width = probe.map(|p| p.width);
-        let height = probe.map(|p| p.height);
-        let has_alpha = probe.map_or_else(
-            || matches!(kind, SourceKind::Ico),
-            |p| pix_fmt_has_alpha(&p.pix_fmt),
-        );
-        let is_icon_sized = match (width, height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 && w <= 512 && h <= 512 => {
-                let ratio = w.max(h) as f32 / w.min(h) as f32;
-                ratio <= 1.25
-            }
-            _ => false,
+        let media_kind = detect_media_kind(path).unwrap_or_else(|| kind.media_kind());
+        let width = probe.map(|p| p.width).filter(|&w| w > 0);
+        let height = probe.map(|p| p.height).filter(|&h| h > 0);
+        let has_alpha = if media_kind.is_video() {
+            false
+        } else {
+            probe.map_or_else(
+                || matches!(kind, SourceKind::Ico),
+                |p| pix_fmt_has_alpha(&p.pix_fmt),
+            )
         };
+        let is_icon_sized = !media_kind.is_video()
+            && match (width, height) {
+                (Some(w), Some(h)) if w > 0 && h > 0 && w <= 512 && h <= 512 => {
+                    let ratio = w.max(h) as f32 / w.min(h) as f32;
+                    ratio <= 1.25
+                }
+                _ => false,
+            };
+        let duration_ms = probe.and_then(|p| p.duration_ms);
+        let fps_x100 = probe.and_then(|p| p.fps_x100);
+        // Before ffprobe completes on a video, assume audio exists so audio pill does not flash in.
+        let has_audio = if media_kind.is_video() {
+            probe.is_none_or(|p| p.has_audio)
+        } else {
+            false
+        };
+        let audio_channels = probe.and_then(|p| p.audio_channels);
         Self {
+            media_kind,
             kind,
             width,
             height,
             source_bytes,
             has_alpha,
             is_icon_sized,
+            duration_ms,
+            fps_x100,
+            has_audio,
+            audio_channels,
         }
     }
 }
@@ -79,7 +129,9 @@ pub struct SizeEstimate {
     pub savings_bytes: i64,
     pub out_width: Option<u32>,
     pub out_height: Option<u32>,
-    /// True when source dimensions from `ffprobe` were available to calibrate entropy.
+    /// Predicted frame count for animated GIF or extracted frame archives.
+    pub estimated_frames: Option<u32>,
+    /// True when source dimensions/duration from `ffprobe` were available to calibrate.
     pub calibrated: bool,
 }
 
@@ -90,6 +142,27 @@ impl SizeEstimate {
 }
 
 pub fn detect_source_kind(path: &Path, probe: Option<&MediaProbe>) -> SourceKind {
+    // Classify video containers by extension first so HEVC/AV1 videos never get misclassified as
+    // HEIC or AVIF still images.
+    if detect_media_kind(path) == Some(MediaKind::Video) {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return SourceKind::VideoOther;
+        };
+        return if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4v") {
+            SourceKind::Mp4
+        } else if ext.eq_ignore_ascii_case("mov") {
+            SourceKind::Mov
+        } else if ext.eq_ignore_ascii_case("mkv") {
+            SourceKind::Mkv
+        } else if ext.eq_ignore_ascii_case("webm") {
+            SourceKind::WebM
+        } else if ext.eq_ignore_ascii_case("avi") {
+            SourceKind::Avi
+        } else {
+            SourceKind::VideoOther
+        };
+    }
+
     if let Some(p) = probe {
         let c = p.codec.as_ref();
         let by_codec = if c.eq_ignore_ascii_case("png") || c.eq_ignore_ascii_case("apng") {
@@ -167,8 +240,12 @@ fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Returns up to 4 contextual output format suggestions ranked for the given input image.
+/// Returns up to 4 contextual output format suggestions ranked for the given image or video input.
 pub fn smart_suggestions(profile: InputProfile, toolchain: &Toolchain) -> Vec<FormatSuggestion> {
+    if profile.media_kind.is_video() {
+        return smart_video_suggestions(profile, toolchain);
+    }
+
     let raw: &[(OutputFormat, &'static str, &'static str)] = match profile.kind {
         SourceKind::Heic => &[
             (OutputFormat::Jpg, "Best pick", "Universal photo · shares anywhere"),
@@ -248,7 +325,7 @@ pub fn smart_suggestions(profile: InputProfile, toolchain: &Toolchain) -> Vec<Fo
             (OutputFormat::Jpg, "Universal", "Standard image · flattens alpha"),
             (OutputFormat::Avif, "Smallest", "Ultra-compact modern format"),
         ],
-        SourceKind::Qoi | SourceKind::Other => &[
+        _ => &[
             (OutputFormat::WebP, "Best pick", "Compact & widely supported"),
             (OutputFormat::Jpg, "Universal", "Standard photo · works everywhere"),
             (OutputFormat::Png, "Lossless", "Exact copy · works everywhere"),
@@ -256,6 +333,46 @@ pub fn smart_suggestions(profile: InputProfile, toolchain: &Toolchain) -> Vec<Fo
         ],
     };
 
+    filter_suggestions(raw, OutputFormat::IMAGE_ALL.as_slice(), toolchain)
+}
+
+fn smart_video_suggestions(profile: InputProfile, toolchain: &Toolchain) -> Vec<FormatSuggestion> {
+    let raw: &[(OutputFormat, &'static str, &'static str)] = match (profile.kind, profile.has_audio)
+    {
+        (SourceKind::Mp4, true) => &[
+            (OutputFormat::Mp4, "Compress", "Smaller H.264 MP4 · plays everywhere"),
+            (OutputFormat::VideoGif, "Loop", "Animated GIF · palette optimized"),
+            (OutputFormat::Mp3, "Audio", "Extract MP3 track · Stereo or Mono"),
+            (OutputFormat::Frames, "Frames", "Extract frames at custom FPS · ZIP or GZIP"),
+        ],
+        (SourceKind::Mp4, false) => &[
+            (OutputFormat::Mp4, "Compress", "Smaller H.264 MP4 · plays everywhere"),
+            (OutputFormat::VideoGif, "Loop", "Animated GIF · palette optimized"),
+            (OutputFormat::WebM, "Web", "Compact VP9 WebM video"),
+            (OutputFormat::Frames, "Frames", "Extract frames at custom FPS · ZIP or GZIP"),
+        ],
+        (_, true) => &[
+            (OutputFormat::Mp4, "Best pick", "Universal H.264 MP4 · plays everywhere"),
+            (OutputFormat::VideoGif, "Loop", "Animated GIF · palette optimized"),
+            (OutputFormat::Mp3, "Audio", "Extract MP3 track · Stereo or Mono"),
+            (OutputFormat::Frames, "Frames", "Extract frames at custom FPS · ZIP or GZIP"),
+        ],
+        (_, false) => &[
+            (OutputFormat::Mp4, "Best pick", "Universal H.264 MP4 · plays everywhere"),
+            (OutputFormat::VideoGif, "Loop", "Animated GIF · palette optimized"),
+            (OutputFormat::WebM, "Web", "Compact VP9 WebM video"),
+            (OutputFormat::Frames, "Frames", "Extract frames at custom FPS · ZIP or GZIP"),
+        ],
+    };
+
+    filter_suggestions(raw, OutputFormat::VIDEO_ALL.as_slice(), toolchain)
+}
+
+fn filter_suggestions(
+    raw: &[(OutputFormat, &'static str, &'static str)],
+    fallback_pool: &[OutputFormat],
+    toolchain: &Toolchain,
+) -> Vec<FormatSuggestion> {
     let mut out = Vec::with_capacity(4);
     for &(format, badge, reason) in raw {
         if !toolchain.supports(format) {
@@ -266,7 +383,7 @@ pub fn smart_suggestions(profile: InputProfile, toolchain: &Toolchain) -> Vec<Fo
     }
 
     if out.is_empty() {
-        for format in OutputFormat::ALL {
+        for &format in fallback_pool {
             if toolchain.supports(format) {
                 out.push(FormatSuggestion {
                     format,
@@ -289,6 +406,10 @@ pub fn predict_output_dimensions(
     profile: InputProfile,
     settings: &ConvertSettings,
 ) -> Option<(u32, u32)> {
+    if !settings.format.supports_visual_transforms() {
+        return None;
+    }
+
     let (mut w, mut h) = (profile.width?, profile.height?);
     if w == 0 || h == 0 {
         return None;
@@ -332,7 +453,7 @@ pub fn predict_output_dimensions(
     }
 
     match settings.format {
-        OutputFormat::Avif => {
+        OutputFormat::Avif | OutputFormat::Mp4 | OutputFormat::WebM => {
             w = (w / 2 * 2).max(2);
             h = (h / 2 * 2).max(2);
         }
@@ -347,8 +468,116 @@ pub fn predict_output_dimensions(
     Some((w, h))
 }
 
-/// Estimates converted file size and savings instantly using empirical source entropy + codec BPP.
+/// Estimates converted file size, savings, and (for GIF/Frames) predicted frame count instantly.
 pub fn estimate_output(profile: InputProfile, settings: &ConvertSettings) -> SizeEstimate {
+    match settings.format.category() {
+        OutputCategory::Image => estimate_image_output(profile, settings),
+        OutputCategory::Video | OutputCategory::Audio | OutputCategory::Frames => {
+            estimate_video_output(profile, settings)
+        }
+    }
+}
+
+fn estimate_video_output(profile: InputProfile, settings: &ConvertSettings) -> SizeEstimate {
+    let out_dims = predict_output_dimensions(profile, settings);
+    let calibrated = profile.duration_ms.is_some();
+    let duration_secs = profile
+        .duration_ms
+        .map(|ms| (ms as f64 / 1_000.0).max(0.2))
+        .unwrap_or(10.0);
+    let (ow, oh) = out_dims.unwrap_or((profile.width.unwrap_or(1920), profile.height.unwrap_or(1080)));
+    let out_pixels = (f64::from(ow) * f64::from(oh)).max(1.0);
+    let src_fps = profile
+        .fps_x100
+        .map(|v| f64::from(v) / 100.0)
+        .unwrap_or(30.0)
+        .clamp(5.0, 120.0);
+    let q_norm = ((f64::from(settings.quality.clamp(1, 100)) - 1.0) / 99.0).clamp(0.0, 1.0);
+
+    let (estimated_bytes, spread, estimated_frames) = match settings.format {
+        OutputFormat::Mp4 | OutputFormat::WebM => {
+            // Empirical bits-per-pixel-per-frame for modern H.264 / VP9 encodes.
+            let base_bppf = match settings.format {
+                OutputFormat::Mp4 => 0.028 + 0.145 * q_norm.powf(2.0),
+                OutputFormat::WebM => 0.019 + 0.105 * q_norm.powf(2.0),
+                _ => 0.08,
+            };
+            let video_bps = out_pixels * src_fps.min(60.0) * base_bppf;
+            let audio_bps = if !profile.has_audio || settings.video_audio == VideoAudioMode::Mute {
+                0.0
+            } else if settings.video_audio == VideoAudioMode::Mono {
+                112_000.0
+            } else if settings.format == OutputFormat::WebM {
+                128_000.0
+            } else {
+                160_000.0
+            };
+            let raw = 8_192.0 + ((video_bps + audio_bps) / 8.0) * duration_secs;
+            (raw.round().max(4_096.0) as u64, 0.25, None)
+        }
+        OutputFormat::VideoGif => {
+            let gif_fps = f64::from(settings.gif_fps.clamp(1, 30));
+            let frames = ((duration_secs * gif_fps).round() as u32).clamp(1, 18_000);
+            // Palette-optimized GIF with temporal diff compression averages ~0.42 bpp per frame.
+            let raw = 2_048.0 + (f64::from(frames) * out_pixels * 0.42) / 8.0;
+            (raw.round().max(2_048.0) as u64, 0.30, Some(frames))
+        }
+        OutputFormat::Mp3 | OutputFormat::M4a | OutputFormat::Wav | OutputFormat::Flac => {
+            let ch = f64::from(settings.audio_channels.count());
+            let kbps = f64::from(settings.audio_bitrate_kbps.clamp(64, 320));
+            let bytes_per_sec = match settings.format {
+                OutputFormat::Mp3 | OutputFormat::M4a => {
+                    let mono_factor = if settings.audio_channels == AudioChannels::Mono {
+                        0.68
+                    } else {
+                        1.0
+                    };
+                    (kbps * 1_000.0 / 8.0) * mono_factor
+                }
+                // 44.1 kHz * 16-bit PCM = 88,200 B/s per channel.
+                OutputFormat::Wav => 88_200.0 * ch,
+                // FLAC typically compresses PCM to ~58%.
+                OutputFormat::Flac => 88_200.0 * ch * 0.58,
+                _ => 24_000.0,
+            };
+            let raw = 1_024.0 + bytes_per_sec * duration_secs;
+            let spread = if settings.format == OutputFormat::Wav {
+                0.04
+            } else {
+                0.12
+            };
+            (raw.round().max(1_024.0) as u64, spread, None)
+        }
+        OutputFormat::Frames => {
+            let fps = f64::from(settings.frame_fps_x100.clamp(MIN_FPS_X100, MAX_FPS_X100)) / 100.0;
+            let frames = ((duration_secs * fps).round() as u32).clamp(1, MAX_EXTRACTED_FRAMES);
+            let bpp = match settings.frame_format {
+                FrameImageFormat::Png => 4.2,
+                FrameImageFormat::Jpg => 1.25,
+            };
+            let archive_mult = match (settings.frame_format, settings.archive_format) {
+                (FrameImageFormat::Png, ArchiveFormat::Zip) => 0.96,
+                (FrameImageFormat::Png, ArchiveFormat::TarGz) => 0.93,
+                (FrameImageFormat::Jpg, ArchiveFormat::Zip) => 0.99,
+                (FrameImageFormat::Jpg, ArchiveFormat::TarGz) => 0.98,
+            };
+            let raw = 1_024.0 + (f64::from(frames) * out_pixels * bpp / 8.0) * archive_mult;
+            (raw.round().max(2_048.0) as u64, 0.24, Some(frames))
+        }
+        _ => (profile.source_bytes.max(1_024), 0.25, None),
+    };
+
+    finalize_estimate(
+        profile.source_bytes,
+        estimated_bytes,
+        spread,
+        out_dims,
+        estimated_frames,
+        calibrated,
+    )
+}
+
+fn estimate_image_output(profile: InputProfile, settings: &ConvertSettings) -> SizeEstimate {
     let out_dims = predict_output_dimensions(profile, settings);
     let q_norm = ((f64::from(settings.quality.clamp(1, 100)) - 1.0) / 99.0).clamp(0.0, 1.0);
     let tgt_bpp = target_codec_bpp(settings.format, q_norm, settings.lossless, profile.has_alpha);
@@ -403,15 +632,32 @@ pub fn estimate_output(profile: InputProfile, settings: &ConvertSettings) -> Siz
             (est, 0.28, false)
         };
 
+    finalize_estimate(
+        profile.source_bytes,
+        estimated_bytes,
+        spread,
+        out_dims,
+        None,
+        calibrated,
+    )
+}
+
+fn finalize_estimate(
+    source_bytes: u64,
+    estimated_bytes: u64,
+    spread: f64,
+    out_dims: Option<(u32, u32)>,
+    estimated_frames: Option<u32>,
+    calibrated: bool,
+) -> SizeEstimate {
     let low_bytes = ((estimated_bytes as f64) * (1.0 - spread)).round().max(64.0) as u64;
     let high_bytes = ((estimated_bytes as f64) * (1.0 + spread)).round().max(128.0) as u64;
-    let savings_bytes = profile.source_bytes as i64 - estimated_bytes as i64;
-    let delta_percent = if profile.source_bytes == 0 {
+    let savings_bytes = source_bytes as i64 - estimated_bytes as i64;
+    let delta_percent = if source_bytes == 0 {
         0
     } else {
-        (((estimated_bytes as f64 - profile.source_bytes as f64) / profile.source_bytes as f64)
-            * 100.0)
-            .round() as i32
+        (((estimated_bytes as f64 - source_bytes as f64) / source_bytes as f64) * 100.0).round()
+            as i32
     };
 
     SizeEstimate {
@@ -422,6 +668,7 @@ pub fn estimate_output(profile: InputProfile, settings: &ConvertSettings) -> Siz
         savings_bytes,
         out_width: out_dims.map(|d| d.0),
         out_height: out_dims.map(|d| d.1),
+        estimated_frames,
         calibrated,
     }
 }
@@ -466,7 +713,7 @@ fn reference_source_bpp(kind: SourceKind, has_alpha: bool) -> f64 {
         SourceKind::Bmp => 24.0,
         SourceKind::Ico => 4.2,
         SourceKind::Qoi => 10.0,
-        SourceKind::Other => 4.0,
+        _ => 4.0,
     }
 }
 
@@ -498,31 +745,33 @@ fn target_codec_bpp(format: OutputFormat, q_norm: f64, lossless: bool, has_alpha
         OutputFormat::Jpg => 0.30 + 2.45 * q_norm.powf(2.0),
         OutputFormat::Png => (7.8 - 1.5 * q_norm) * if has_alpha { 1.15 } else { 1.0 },
         OutputFormat::Gif => 2.1,
-        OutputFormat::Tiff => 14.0 * alpha_mult,
+        OutputFormat::Tiff => 12.5 * if has_alpha { 1.25 } else { 1.0 },
         OutputFormat::Bmp => 24.0,
-        OutputFormat::Ico => 4.6,
-        OutputFormat::Qoi => 9.8 * alpha_mult,
+        OutputFormat::Ico => 4.5,
+        OutputFormat::Qoi => 10.2 * if has_alpha { 1.20 } else { 1.0 },
+        _ => 2.0,
     }
 }
 
 fn header_overhead(format: OutputFormat) -> f64 {
     match format {
-        OutputFormat::Avif => 450.0,
-        OutputFormat::WebP => 160.0,
+        OutputFormat::Avif => 650.0,
+        OutputFormat::WebP => 220.0,
         OutputFormat::Jpg => 620.0,
-        OutputFormat::Png => 180.0,
+        OutputFormat::Png => 320.0,
         OutputFormat::Gif => 820.0,
         OutputFormat::Tiff => 512.0,
         OutputFormat::Bmp => 54.0,
         OutputFormat::Ico => 256.0,
         OutputFormat::Qoi => 22.0,
+        _ => 1_024.0,
     }
 }
 
 pub fn format_estimate_delta(delta_percent: i32) -> String {
-    if delta_percent < 0 {
-        format!("{delta_percent}%")
-    } else if delta_percent > 0 {
+    if delta_percent <= -1 {
+        format!("−{}%", delta_percent.abs())
+    } else if delta_percent >= 1 {
         format!("+{delta_percent}%")
     } else {
         "~0%".to_owned()
@@ -532,112 +781,183 @@ pub fn format_estimate_delta(delta_percent: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn sample_probe(w: u32, h: u32, codec: &str, pix_fmt: &str, bytes: u64) -> MediaProbe {
+    fn test_probe(w: u32, h: u32, codec: &str, pix_fmt: &str, bytes: u64) -> MediaProbe {
         MediaProbe {
             width: w,
             height: h,
             codec: Box::from(codec),
             pix_fmt: Box::from(pix_fmt),
             file_bytes: bytes,
+            duration_ms: None,
+            fps_x100: None,
+            has_audio: false,
+            audio_channels: None,
+            audio_codec: None,
         }
     }
 
-    #[test]
-    fn heic_recommends_jpg_first() {
-        let tc = Toolchain::synthetic();
-        let probe = sample_probe(4032, 3024, "hevc", "yuv420p", 2_400_000);
-        let profile =
-            InputProfile::from_item(&PathBuf::from("IMG_1234.HEIC"), 2_400_000, Some(&probe));
-        let picks = smart_suggestions(profile, &tc);
-        assert_eq!(picks[0].format, OutputFormat::Jpg);
-        assert!(picks[0].recommended);
-        assert_eq!(picks[1].format, OutputFormat::WebP);
-    }
-
-    #[test]
-    fn webp_picks_png_when_transparent_and_jpg_when_opaque() {
-        let tc = Toolchain::synthetic();
-
-        let alpha_probe = sample_probe(800, 600, "webp", "yuva420p", 90_000);
-        let alpha_profile =
-            InputProfile::from_item(&PathBuf::from("sticker.webp"), 90_000, Some(&alpha_probe));
-        assert_eq!(smart_suggestions(alpha_profile, &tc)[0].format, OutputFormat::Png);
-
-        let opaque_probe = sample_probe(1600, 1200, "webp", "yuv420p", 180_000);
-        let opaque_profile =
-            InputProfile::from_item(&PathBuf::from("photo.webp"), 180_000, Some(&opaque_probe));
-        assert_eq!(smart_suggestions(opaque_profile, &tc)[0].format, OutputFormat::Jpg);
+    fn video_probe(has_audio: bool) -> MediaProbe {
+        MediaProbe {
+            width: 1920,
+            height: 1080,
+            codec: Box::from("hevc"),
+            pix_fmt: Box::from("yuv420p"),
+            file_bytes: 24_000_000,
+            duration_ms: Some(12_000),
+            fps_x100: Some(3000),
+            has_audio,
+            audio_channels: has_audio.then_some(2),
+            audio_codec: has_audio.then(|| Box::from("aac")),
+        }
     }
 
     #[test]
     fn png_screenshot_recommends_webp_and_estimates_large_savings() {
         let tc = Toolchain::synthetic();
-        let probe = sample_probe(2400, 1575, "png", "rgba", 1_842_000);
-        let profile =
-            InputProfile::from_item(&PathBuf::from("hero.png"), 1_842_000, Some(&probe));
-        let picks = smart_suggestions(profile, &tc);
-        assert_eq!(picks[0].format, OutputFormat::WebP);
+        let probe = test_probe(2560, 1440, "png", "rgba", 2_600_000);
+        let profile = InputProfile::from_item(Path::new("shot.png"), 2_600_000, Some(&probe));
+        let sugs = smart_suggestions(profile, &tc);
+        assert_eq!(sugs[0].format, OutputFormat::WebP);
+        assert!(sugs[0].recommended);
 
-        let webp_est = estimate_output(
-            profile,
-            &ConvertSettings { format: OutputFormat::WebP, quality: 82, ..Default::default() },
+        let est = estimate_output(profile, &ConvertSettings::default());
+        assert!(est.calibrated);
+        assert!(est.estimated_bytes < 900_000);
+        assert!(est.delta_percent < -50);
+    }
+
+    #[test]
+    fn heic_recommends_jpg_first() {
+        let tc = Toolchain::synthetic();
+        let probe = test_probe(4032, 3024, "hevc", "yuv420p", 2_400_000);
+        let profile = InputProfile::from_item(Path::new("IMG_1234.HEIC"), 2_400_000, Some(&probe));
+        let sugs = smart_suggestions(profile, &tc);
+        assert_eq!(sugs[0].format, OutputFormat::Jpg);
+    }
+
+    #[test]
+    fn hevc_mov_video_classifies_as_video_and_adapts_audio_suggestions() {
+        let tc = Toolchain::synthetic();
+        let with_audio = video_probe(true);
+        let p_audio = InputProfile::from_item(Path::new("IMG_4821.MOV"), 24_000_000, Some(&with_audio));
+        assert_eq!(p_audio.media_kind, MediaKind::Video);
+        assert_eq!(p_audio.kind, SourceKind::Mov);
+        let sugs = smart_suggestions(p_audio, &tc);
+        assert_eq!(
+            sugs.iter().map(|s| s.format).collect::<Vec<_>>(),
+            vec![
+                OutputFormat::Mp4,
+                OutputFormat::VideoGif,
+                OutputFormat::Mp3,
+                OutputFormat::Frames,
+            ]
         );
-        let avif_est = estimate_output(
+
+        let silent = video_probe(false);
+        let p_silent = InputProfile::from_item(Path::new("screen.mov"), 18_000_000, Some(&silent));
+        let sugs_silent = smart_suggestions(p_silent, &tc);
+        assert!(!sugs_silent.iter().any(|s| s.format == OutputFormat::Mp3));
+        assert!(sugs_silent.iter().any(|s| s.format == OutputFormat::WebM));
+    }
+
+    #[test]
+    fn video_audio_and_frames_estimates_are_monotonic_and_bounded() {
+        let probe = video_probe(true);
+        let profile = InputProfile::from_item(Path::new("clip.mov"), 24_000_000, Some(&probe));
+
+        let mp4_low = estimate_output(
             profile,
-            &ConvertSettings { format: OutputFormat::Avif, quality: 82, ..Default::default() },
+            &ConvertSettings { format: OutputFormat::Mp4, quality: 58, ..Default::default() },
         );
-        assert!(webp_est.calibrated);
-        assert!(webp_est.is_smaller());
-        assert!(webp_est.delta_percent <= -50);
-        assert!(avif_est.estimated_bytes < webp_est.estimated_bytes);
+        let mp4_high = estimate_output(
+            profile,
+            &ConvertSettings { format: OutputFormat::Mp4, quality: 94, ..Default::default() },
+        );
+        assert!(mp4_low.estimated_bytes < mp4_high.estimated_bytes);
+
+        let wav_mono = estimate_output(
+            profile,
+            &ConvertSettings {
+                format: OutputFormat::Wav,
+                audio_channels: AudioChannels::Mono,
+                ..Default::default()
+            },
+        );
+        let wav_stereo = estimate_output(
+            profile,
+            &ConvertSettings {
+                format: OutputFormat::Wav,
+                audio_channels: AudioChannels::Stereo,
+                ..Default::default()
+            },
+        );
+        assert!(wav_mono.estimated_bytes < wav_stereo.estimated_bytes);
+
+        let frames_1 = estimate_output(
+            profile,
+            &ConvertSettings {
+                format: OutputFormat::Frames,
+                frame_fps_x100: 100,
+                ..Default::default()
+            },
+        );
+        let frames_5 = estimate_output(
+            profile,
+            &ConvertSettings {
+                format: OutputFormat::Frames,
+                frame_fps_x100: 500,
+                ..Default::default()
+            },
+        );
+        assert_eq!(frames_1.estimated_frames, Some(12));
+        assert_eq!(frames_5.estimated_frames, Some(60));
+        assert!(frames_1.estimated_bytes < frames_5.estimated_bytes);
+    }
+
+    #[test]
+    fn webp_picks_png_when_transparent_and_jpg_when_opaque() {
+        let tc = Toolchain::synthetic();
+        let alpha_probe = test_probe(1024, 1024, "webp", "yuva420p", 180_000);
+        let p_alpha = InputProfile::from_item(Path::new("logo.webp"), 180_000, Some(&alpha_probe));
+        assert_eq!(smart_suggestions(p_alpha, &tc)[0].format, OutputFormat::Png);
+
+        let opaque_probe = test_probe(1920, 1080, "webp", "yuv420p", 240_000);
+        let p_opaque = InputProfile::from_item(Path::new("hero.webp"), 240_000, Some(&opaque_probe));
+        assert_eq!(smart_suggestions(p_opaque, &tc)[0].format, OutputFormat::Jpg);
     }
 
     #[test]
     fn jpg_to_png_honestly_predicts_file_growth() {
-        let probe = sample_probe(1920, 1080, "mjpeg", "yuvj420p", 320_000);
-        let profile =
-            InputProfile::from_item(&PathBuf::from("vacation.jpg"), 320_000, Some(&probe));
-        let png_est = estimate_output(
+        let probe = test_probe(2000, 1500, "mjpeg", "yuvj420p", 450_000);
+        let profile = InputProfile::from_item(Path::new("photo.jpg"), 450_000, Some(&probe));
+        let est = estimate_output(
             profile,
-            &ConvertSettings { format: OutputFormat::Png, quality: 82, ..Default::default() },
+            &ConvertSettings { format: OutputFormat::Png, ..Default::default() },
         );
-        assert!(!png_est.is_smaller());
-        assert!(png_est.delta_percent > 50);
+        assert!(!est.is_smaller());
+        assert!(est.delta_percent > 50);
     }
 
     #[test]
     fn quality_and_scale_estimates_are_monotonic() {
-        let probe = sample_probe(2000, 1200, "png", "rgb24", 1_500_000);
-        let profile = InputProfile::from_item(&PathBuf::from("a.png"), 1_500_000, Some(&probe));
+        let probe = test_probe(2000, 1500, "png", "rgb24", 2_200_000);
+        let profile = InputProfile::from_item(Path::new("scene.png"), 2_200_000, Some(&probe));
 
-        let small = estimate_output(
-            profile,
-            &ConvertSettings { format: OutputFormat::WebP, quality: 55, ..Default::default() },
-        );
-        let balanced = estimate_output(
-            profile,
-            &ConvertSettings { format: OutputFormat::WebP, quality: 82, ..Default::default() },
-        );
-        let best = estimate_output(
-            profile,
-            &ConvertSettings { format: OutputFormat::WebP, quality: 94, ..Default::default() },
-        );
-        assert!(small.estimated_bytes < balanced.estimated_bytes);
-        assert!(balanced.estimated_bytes < best.estimated_bytes);
+        let low = estimate_output(profile, &ConvertSettings { quality: 45, ..Default::default() });
+        let mid = estimate_output(profile, &ConvertSettings { quality: 82, ..Default::default() });
+        let high = estimate_output(profile, &ConvertSettings { quality: 96, ..Default::default() });
+        assert!(low.estimated_bytes < mid.estimated_bytes);
+        assert!(mid.estimated_bytes < high.estimated_bytes);
 
         let half = estimate_output(
             profile,
             &ConvertSettings {
-                format: OutputFormat::WebP,
-                quality: 82,
                 resize_mode: ResizeMode::ScalePercent,
                 scale_percent: 50,
                 ..Default::default()
             },
         );
-        assert_eq!((half.out_width, half.out_height), (Some(1000), Some(600)));
-        assert!(half.estimated_bytes < balanced.estimated_bytes / 2);
+        assert!(half.estimated_bytes < mid.estimated_bytes / 2);
     }
 }

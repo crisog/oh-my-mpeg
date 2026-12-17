@@ -1,11 +1,13 @@
-//! Compact floating frosted-glass `Tune` popover (quality slider, resize, transforms, EXIF,
-//! output folder, and timed copyable `ffmpeg` CLI pill).
+//! Compact floating frosted-glass `Tune` popover adapting cleanly to Image, Video, GIF, Audio,
+//! and Frames outputs (quality/CRF, FPS, Stereo/Mono, bitrate, ZIP/GZIP, resize, transforms,
+//! metadata, output folder, and timed copyable `ffmpeg` CLI pill).
 
 use std::path::Path;
 
 use ohmympeg_core::{
-    OutputFormat, ResizeMode, Rotation, avif_quality_to_crf, format_cli_preview,
-    jpg_quality_to_qscale, png_quality_to_compression, resolve_output_path,
+    ArchiveFormat, AudioChannels, FrameImageFormat, OutputCategory, OutputFormat, ResizeMode,
+    Rotation, VideoAudioMode, avif_quality_to_crf, format_cli_preview, jpg_quality_to_qscale,
+    mp4_quality_to_crf, png_quality_to_compression, resolve_output_path_with, webm_quality_to_crf,
 };
 use rune::tok::motion;
 use rune::{
@@ -18,19 +20,52 @@ use crate::state::AppState;
 
 use super::theme::{self, Palette, glass_surface, srgba, ts, ts_mono};
 
-const POPOVER_W: f32 = 278.0;
+const POPOVER_W: f32 = 282.0;
 const INNER_W: f32 = POPOVER_W - 24.0;
 
 pub(super) fn tune_popover(s: &AppState, p: &Palette) -> El {
     let mut panel = col().w_full().padding(12.0).gap(11.0);
+    let fmt = s.settings.format;
+    let has_audio = s
+        .current_profile()
+        .is_some_and(|pr| pr.media_kind.is_video() && pr.has_audio);
 
-    if s.settings.format.supports_quality() {
+    if fmt.supports_quality() {
         panel = panel.child(quality_control(s, p));
     }
 
+    match fmt.category() {
+        OutputCategory::Video => {
+            if fmt == OutputFormat::VideoGif {
+                panel = panel.child(gif_fps_control(s, p));
+            }
+            panel = panel
+                .child(resize_control(s, p))
+                .child(transform_control(s, p));
+            if fmt != OutputFormat::VideoGif && has_audio {
+                panel = panel.child(video_audio_control(s, p));
+            }
+        }
+        OutputCategory::Audio => {
+            panel = panel.child(audio_channels_control(s, p));
+            if fmt.supports_audio_bitrate() {
+                panel = panel.child(audio_bitrate_control(s, p));
+            }
+        }
+        OutputCategory::Frames => {
+            panel = panel
+                .child(frames_fps_control(s, p))
+                .child(frames_format_archive_control(s, p))
+                .child(resize_control(s, p));
+        }
+        OutputCategory::Image => {
+            panel = panel
+                .child(resize_control(s, p))
+                .child(transform_control(s, p));
+        }
+    }
+
     panel = panel
-        .child(resize_control(s, p))
-        .child(transform_control(s, p))
         .child(output_control(s, p))
         .child(cli_copy_pill(s, p));
 
@@ -58,6 +93,16 @@ fn quality_control(s: &AppState, p: &Palette) -> El {
                 "{}% · CRF {}",
                 s.settings.quality,
                 avif_quality_to_crf(s.settings.quality)
+            ),
+            OutputFormat::Mp4 => format!(
+                "{}% · CRF {}",
+                s.settings.quality,
+                mp4_quality_to_crf(s.settings.quality)
+            ),
+            OutputFormat::WebM => format!(
+                "{}% · CRF {}",
+                s.settings.quality,
+                webm_quality_to_crf(s.settings.quality)
             ),
             OutputFormat::Jpg => format!(
                 "{}% · q{}",
@@ -161,6 +206,190 @@ fn on_quality_drag(s: &mut AppState, drag: &mut Drag, tx: &mut Tx) {
         let q = (1.0 + frac * 99.0).round().clamp(1.0, 100.0) as u8;
         s.apply(Command::SetQuality(q), tx);
     }
+}
+
+fn gif_fps_control(s: &AppState, p: &Palette) -> El {
+    let mut seg = row().key("tune-gif-fps").w_full().gap(4.0);
+    for fps in [5u8, 10, 15, 24, 30] {
+        let active = s.settings.gif_fps == fps;
+        seg = seg.child(tune_chip(
+            format!("tune-gif-fps-{fps}"),
+            format!("{fps}"),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetGifFps(fps), tx);
+            },
+        ));
+    }
+    labeled_row("FPS", seg, p)
+}
+
+fn video_audio_control(s: &AppState, p: &Palette) -> El {
+    let mut seg = row().key("tune-video-audio").w_full().gap(4.0);
+    for mode in [VideoAudioMode::Keep, VideoAudioMode::Mono, VideoAudioMode::Mute] {
+        let active = s.settings.video_audio == mode;
+        seg = seg.child(tune_chip(
+            format!("video-audio-{}", mode.label().to_ascii_lowercase()),
+            mode.label().to_owned(),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetVideoAudio(mode), tx);
+            },
+        ));
+    }
+    labeled_row("Audio", seg, p)
+}
+
+fn audio_channels_control(s: &AppState, p: &Palette) -> El {
+    let mut seg = row().key("tune-audio-channels").w_full().gap(4.0);
+    for ch in [AudioChannels::Stereo, AudioChannels::Mono] {
+        let active = s.settings.audio_channels == ch;
+        seg = seg.child(tune_chip(
+            format!("tune-ch-{}", ch.count()),
+            ch.label().to_owned(),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetAudioChannels(ch), tx);
+            },
+        ));
+    }
+    labeled_row("Channels", seg, p)
+}
+
+fn audio_bitrate_control(s: &AppState, p: &Palette) -> El {
+    let mut seg = row().key("tune-audio-bitrate").w_full().gap(4.0);
+    for kbps in [128u16, 192, 320] {
+        let active = s.settings.audio_bitrate_kbps == kbps;
+        seg = seg.child(tune_chip(
+            format!("tune-kbps-{kbps}"),
+            format!("{kbps}k"),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetAudioBitrate(kbps), tx);
+            },
+        ));
+    }
+    labeled_row("Bitrate", seg, p)
+}
+
+fn frames_fps_control(s: &AppState, p: &Palette) -> El {
+    let mut presets = row().key("tune-frame-fps").w_full().gap(4.0).items_center();
+    for &(label, fps_x100) in &[("0.5", 50u32), ("1", 100), ("2", 200), ("5", 500)] {
+        let active = s.settings.frame_fps_x100 == fps_x100;
+        presets = presets.child(tune_chip(
+            format!("tune-fps-{fps_x100}"),
+            label.to_owned(),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetFrameFps(fps_x100), tx);
+            },
+        ));
+    }
+
+    let custom_box = row()
+        .key("fps-input-box")
+        .w(68.0)
+        .h(24.0)
+        .px(7.0)
+        .gap(4.0)
+        .items_center()
+        .radius(6.0)
+        .fill(p.input_bg)
+        .border(1.0, p.pill_border)
+        .child(
+            text_input(&s.fps_input, ts_mono(10.5, 500.0).lh(18.0))
+                .key("fps-input")
+                .label("Custom FPS")
+                .single_line()
+                .grow(1.0)
+                .color(p.text)
+                .placeholder("fps", p.text_muted)
+                .on_edit(|st: &mut AppState| &mut st.fps_input)
+                .on_input_change(|st: &mut AppState, _| st.sync_fps_from_input()),
+        )
+        .child(text("fps").font(ts_mono(9.0, 500.0)).color(p.text_muted));
+
+    presets = presets.child(custom_box);
+    labeled_row("Frame rate", presets, p)
+}
+
+fn frames_format_archive_control(s: &AppState, p: &Palette) -> El {
+    let mut fmt_seg = row().key("tune-frame-img").grow(1.0).gap(4.0);
+    for fmt in [FrameImageFormat::Png, FrameImageFormat::Jpg] {
+        let active = s.settings.frame_format == fmt;
+        fmt_seg = fmt_seg.child(tune_chip(
+            format!("frame-fmt-{}", fmt.extension()),
+            fmt.label().to_owned(),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetFrameFormat(fmt), tx);
+            },
+        ));
+    }
+
+    let mut arch_seg = row().key("tune-frame-arch").grow(1.0).gap(4.0);
+    for arch in [ArchiveFormat::Zip, ArchiveFormat::TarGz] {
+        if !s.toolchain.supports_archive(arch) {
+            continue;
+        }
+        let active = s.settings.archive_format == arch;
+        arch_seg = arch_seg.child(tune_chip(
+            format!("tune-arch-{}", arch.short_label().to_ascii_lowercase()),
+            arch.label().to_owned(),
+            active,
+            p,
+            move |st, tx| {
+                st.apply(Command::SetArchiveFormat(arch), tx);
+            },
+        ));
+    }
+
+    row()
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(fmt_seg)
+        .child(el().w(1.0).h(16.0).fill(p.pill_border))
+        .child(arch_seg)
+}
+
+fn labeled_row(title: &'static str, content: El, p: &Palette) -> El {
+    col()
+        .w_full()
+        .gap(5.0)
+        .child(text(title).font(ts(10.5, 550.0)).color(p.text_dim))
+        .child(content)
+}
+
+fn tune_chip(
+    key: String,
+    label: String,
+    active: bool,
+    p: &Palette,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .grow(1.0)
+        .h(24.0)
+        .center()
+        .radius(6.0)
+        .fill(if active { p.accent_bg } else { p.pill_bg })
+        .border(1.0, if active { p.accent_border } else { p.pill_border })
+        .hover_fill(if active { p.accent_bg } else { p.pill_hover })
+        .press_scale(0.95)
+        .motion(motion::SNAPPY)
+        .on_press(on_press)
+        .child(
+            text(label)
+                .font(ts_mono(10.0, if active { 600.0 } else { 500.0 }))
+                .color(if active { p.accent } else { p.text_dim }),
+        )
 }
 
 fn resize_control(s: &AppState, p: &Palette) -> El {
@@ -290,26 +519,15 @@ fn resize_control(s: &AppState, p: &Palette) -> El {
             let mut pct_row = row().key("scale-presets").w_full().gap(4.0);
             for pct in [25u16, 50, 75, 150, 200] {
                 let active = s.settings.scale_percent == pct;
-                pct_row = pct_row.child(
-                    el().key(format!("scale-{pct}"))
-                        .grow(1.0)
-                        .h(24.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(if active { p.accent_bg } else { p.pill_bg })
-                        .border(1.0, if active { p.accent_border } else { p.pill_border })
-                        .hover_fill(if active { p.accent_bg } else { p.pill_hover })
-                        .press_scale(0.95)
-                        .motion(motion::SNAPPY)
-                        .on_press(move |st: &mut AppState, tx: &mut Tx| {
-                            st.apply(Command::SetScalePercent(pct), tx);
-                        })
-                        .child(
-                            text(format!("{pct}%"))
-                                .font(ts_mono(10.0, 550.0))
-                                .color(if active { p.accent } else { p.text_dim }),
-                        ),
-                );
+                pct_row = pct_row.child(tune_chip(
+                    format!("scale-{pct}"),
+                    format!("{pct}%"),
+                    active,
+                    p,
+                    move |st, tx| {
+                        st.apply(Command::SetScalePercent(pct), tx);
+                    },
+                ));
             }
             sec = sec.child(pct_row);
         }
@@ -383,15 +601,17 @@ fn transform_control(s: &AppState, p: &Palette) -> El {
 
 fn output_control(s: &AppState, p: &Palette) -> El {
     let strip = s.settings.strip_metadata;
+    let is_video = s.current_item().is_some_and(|i| i.media_kind.is_video());
+    let strip_label = if is_video { "Strip Meta" } else { "Strip EXIF" };
     let folder_name = s.settings.output_dir.as_ref().map(|d| {
         d.file_name()
             .map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())
     });
 
-    let exif_btn = row()
+    let meta_btn = row()
         .key("strip-meta-toggle")
         .role("switch")
-        .label("Strip EXIF")
+        .label(strip_label)
         .checked(strip)
         .focusable(true)
         .h(26.0)
@@ -404,7 +624,7 @@ fn output_control(s: &AppState, p: &Palette) -> El {
         .hover_fill(if strip { p.accent_bg } else { p.pill_hover })
         .press_scale(0.95)
         .motion(motion::SNAPPY)
-        .help("Remove camera & location metadata")
+        .help("Remove camera, GPS & container tags")
         .on_press(|st: &mut AppState, tx: &mut Tx| {
             st.apply(Command::ToggleStripMetadata, tx);
         })
@@ -414,7 +634,7 @@ fn output_control(s: &AppState, p: &Palette) -> El {
                 .fill(if strip { p.accent } else { p.text_muted }),
         )
         .child(
-            text("Strip EXIF")
+            text(strip_label)
                 .font(ts(10.5, 550.0))
                 .color(if strip { p.accent } else { p.text_dim }),
         );
@@ -474,7 +694,11 @@ fn output_control(s: &AppState, p: &Palette) -> El {
         );
     }
 
-    row().w_full().gap(5.0).child(exif_btn).child(folder_row)
+    let mut out = row().w_full().gap(5.0);
+    if s.settings.format != OutputFormat::Frames {
+        out = out.child(meta_btn);
+    }
+    out.child(folder_row)
 }
 
 fn cli_copy_pill(s: &AppState, p: &Palette) -> El {
@@ -482,12 +706,17 @@ fn cli_copy_pill(s: &AppState, p: &Palette) -> El {
         .current_item()
         .map(|i| i.source_path.as_path())
         .unwrap_or_else(|| Path::new("input.png"));
-    let sample_out = resolve_output_path(
+    let sample_out = resolve_output_path_with(
         sample_in,
         s.settings.format,
+        s.settings.archive_format,
         s.settings.output_dir.as_deref(),
     );
-    let cli = format_cli_preview(&s.toolchain, sample_in, &sample_out, &s.settings);
+    let has_audio = s
+        .current_item()
+        .and_then(|i| i.probe.as_ref())
+        .map(|pr| pr.has_audio);
+    let cli = format_cli_preview(&s.toolchain, sample_in, &sample_out, &s.settings, has_audio);
     let cli_copy = cli.clone();
     let copied = s.is_cli_copied();
 
