@@ -1,0 +1,9 @@
+[package]
+name = "ohmympeg-core"
+description = "Pure image conversion planning, ffmpeg/cwebp probing, pre-conversion size estimation, and background worker pool for ohmympeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

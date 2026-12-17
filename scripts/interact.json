@@ -1,0 +1,8 @@
+[
+  { "t": 0.08, "type": "click", "key": "fmt-avif" },
+  { "t": 0.16, "type": "click", "key": "qual-58" },
+  { "t": 0.24, "type": "click", "key": "tune-btn" },
+  { "t": 0.34, "type": "click", "key": "resize-pct" },
+  { "t": 0.44, "type": "click", "key": "scale-50" },
+  { "t": 0.54, "type": "click", "key": "rotate-btn" }
+]

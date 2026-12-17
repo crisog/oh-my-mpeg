@@ -1,0 +1,17 @@
+[package]
+name = "ohmympeg"
+description = "Effortless native macOS GPU image conversion studio wrapping local ffmpeg and cwebp"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+tooling = ["rune/tooling"]
+
+[dependencies]
+ohmympeg-core.workspace = true
+rune.workspace = true
