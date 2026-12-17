@@ -198,12 +198,7 @@ pub fn execute_conversion(
     source_path: &Path,
     settings: &ConvertSettings,
 ) -> Result<ConvertedFile, String> {
-    let has_audio = if settings.format.source_media_kind().is_video() {
-        run_ffprobe(toolchain, source_path).map(|p| p.has_audio)
-    } else {
-        None
-    };
-    execute_conversion_for(toolchain, item_id, source_path, has_audio, settings)
+    execute_conversion_for(toolchain, item_id, source_path, None, settings)
 }
 
 fn execute_conversion_for(

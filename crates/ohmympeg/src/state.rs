@@ -768,7 +768,7 @@ impl AppState {
                         .current_item()
                         .is_some_and(|cur| cur.id == item_id);
                     let output_player = if file.format.category() == OutputCategory::Video {
-                        spawn_video_player(&file.path, self.waker.as_ref(), false)
+                        spawn_video_player(&file.path, self.waker.as_ref())
                     } else {
                         None
                     };
@@ -855,7 +855,7 @@ impl AppState {
                 None
             };
             let source_player = if media_kind == MediaKind::Video {
-                spawn_video_player(path, self.waker.as_ref(), false)
+                spawn_video_player(path, self.waker.as_ref())
             } else {
                 None
             };
@@ -1071,7 +1071,7 @@ impl AppState {
     }
 }
 
-pub fn is_avfoundation_playable(path: &Path) -> bool {
+fn is_avfoundation_playable(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
         ["mp4", "mov", "m4v"]
             .iter()
@@ -1079,11 +1079,11 @@ pub fn is_avfoundation_playable(path: &Path) -> bool {
     })
 }
 
-pub fn usable_player(player: Option<&Player>) -> Option<&Player> {
+fn usable_player(player: Option<&Player>) -> Option<&Player> {
     player.filter(|p| !matches!(p.state(), PlayerState::Failed(_)))
 }
 
-pub fn spawn_video_player(path: &Path, waker: Option<&Waker>, autoplay: bool) -> Option<Player> {
+fn spawn_video_player(path: &Path, waker: Option<&Waker>) -> Option<Player> {
     if !is_avfoundation_playable(path) || !path.is_file() {
         return None;
     }
@@ -1092,9 +1092,6 @@ pub fn spawn_video_player(path: &Path, waker: Option<&Waker>, autoplay: bool) ->
     player.set_muted(true);
     if let Some(w) = waker {
         player.set_waker(w.clone());
-    }
-    if autoplay {
-        player.play();
     }
     Some(player)
 }

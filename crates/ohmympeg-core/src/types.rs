@@ -99,26 +99,6 @@ impl OutputFormat {
         Self::Flac,
     ];
 
-    pub const ALL: [Self; 17] = [
-        Self::WebP,
-        Self::Avif,
-        Self::Jpg,
-        Self::Png,
-        Self::Gif,
-        Self::Tiff,
-        Self::Bmp,
-        Self::Ico,
-        Self::Qoi,
-        Self::Mp4,
-        Self::VideoGif,
-        Self::WebM,
-        Self::Mp3,
-        Self::M4a,
-        Self::Wav,
-        Self::Flac,
-        Self::Frames,
-    ];
-
     pub const fn category(self) -> OutputCategory {
         match self {
             Self::WebP
@@ -188,15 +168,6 @@ impl OutputFormat {
             Self::Wav => "wav",
             Self::Flac => "flac",
             Self::Frames => archive.extension(),
-        }
-    }
-
-    /// Unique key slug for UI element keys (distinguishing image `gif` from video `vgif`).
-    pub const fn key_slug(self) -> &'static str {
-        match self {
-            Self::VideoGif => "vgif",
-            Self::Frames => "frames",
-            _ => self.extension(),
         }
     }
 
@@ -443,7 +414,6 @@ pub struct MediaProbe {
     pub fps_x100: Option<u32>,
     pub has_audio: bool,
     pub audio_channels: Option<u8>,
-    pub audio_codec: Option<Box<str>>,
 }
 
 pub fn parse_dimension(raw: &str) -> Option<u32> {
@@ -462,45 +432,15 @@ pub fn parse_dimension(raw: &str) -> Option<u32> {
 /// clamped to `MIN_FPS_X100..=MAX_FPS_X100`, rejecting negatives, zero, and malformed input.
 pub fn parse_fps_x100(raw: &str) -> Option<u32> {
     let s = raw.trim();
-    if s.is_empty() {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
-    let mut whole: u32 = 0;
-    let mut frac: u32 = 0;
-    let mut frac_digits: u32 = 0;
-    let mut in_frac = false;
-    let mut saw_digit = false;
-
-    for b in s.bytes() {
-        match b {
-            b'0'..=b'9' => {
-                saw_digit = true;
-                let d = u32::from(b - b'0');
-                if in_frac {
-                    if frac_digits < 2 {
-                        frac = frac * 10 + d;
-                        frac_digits += 1;
-                    }
-                } else {
-                    whole = whole.checked_mul(10)?.checked_add(d)?;
-                    if whole > MAX_FPS_X100 {
-                        return None;
-                    }
-                }
-            }
-            b'.' if !in_frac => in_frac = true,
-            _ => return None,
-        }
-    }
-    if !saw_digit {
+    let val = s.parse::<f64>().ok()?;
+    let scaled = (val * 100.0).round();
+    if !scaled.is_finite() || scaled < 0.0 || scaled > f64::from(MAX_FPS_X100) {
         return None;
     }
-    let scaled_frac = match frac_digits {
-        0 => 0,
-        1 => frac * 10,
-        _ => frac,
-    };
-    let total = whole.checked_mul(100)?.checked_add(scaled_frac)?;
+    let total = scaled as u32;
     (MIN_FPS_X100..=MAX_FPS_X100).contains(&total).then_some(total)
 }
 

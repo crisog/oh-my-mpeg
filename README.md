@@ -5,20 +5,12 @@ A native GPU-rendered macOS image and video conversion studio wrapping local `ff
 Drop any image or video, pick from ranked format suggestions with live size and frame-count estimates, compare the result with a live synchronized Side-by-Side player or Before/After split-wipe, and drag the output chip straight into Finder, Slack, or Figma. Every studio view also runs headlessly so you can render PNGs, dump the element tree, and replay pointer scripts.
 
 <p align="center">
-  <img src="demo/studio-split.png" alt="ohmympeg converted image studio with Before/After split-wipe, frosted glass dock, and native drag-out chip" width="100%">
+  <img src="demo/studio-split.webp" alt="Image conversion studio with live Before/After split-wipe, ranked WebP/JPG/AVIF/PNG estimates, and native drag-out chip" width="100%">
 </p>
 
 <p align="center">
-  <img src="demo/video-side.png" alt="Synchronized side-by-side video playback comparing original and converted MP4 output" width="49%">
-  <img src="demo/video-frames.png" alt="Video frame extraction at custom FPS with PNG or JPG frames packaged as ZIP or GZIP" width="49%">
-</p>
-<p align="center">
-  <img src="demo/smart-png.png" alt="PNG source with ranked WebP, AVIF, JPG, and PNG format pills and pre-conversion size estimates" width="49%">
-  <img src="demo/tune-open.png" alt="Floating glass Tune popover with quality slider, resize modes, rotation, EXIF strip, and copyable ffmpeg CLI" width="49%">
-</p>
-<p align="center">
-  <img src="demo/smart-heic.png" alt="iPhone HEIC photo automatically ranking JPG first with size delta estimates" width="49%">
-  <img src="demo/batch-queue.png" alt="Multi-file batch queue switcher in the integrated 42pt macOS titlebar" width="49%">
+  <img src="demo/video-side.webp" alt="Synchronized side-by-side video playback comparing original MOV and converted MP4 with floating transport bar" width="49%">
+  <img src="demo/video-frames.webp" alt="Custom-FPS video frame extraction in the floating glass Tune popover with PNG or JPG frames packaged as ZIP or GZIP" width="49%">
 </p>
 
 ```rust

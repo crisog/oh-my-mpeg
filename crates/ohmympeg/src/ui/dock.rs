@@ -172,7 +172,7 @@ pub(super) fn more_formats_tray(s: &AppState, profile: InputProfile, p: &Palette
 
         tray = tray.child(
             col()
-                .key(format!("extra-{}", fmt.key_slug()))
+                .key(format!("extra-{}", format_key_slug(fmt)))
                 .role("radio")
                 .label(fmt.label())
                 .checked(active)
@@ -280,7 +280,7 @@ fn format_dock_pill(
     };
 
     let mut btn = el()
-        .key(format!("fmt-{}", fmt.key_slug()))
+        .key(format!("fmt-{}", format_key_slug(fmt)))
         .role("radio")
         .label(fmt.label())
         .checked(active)
@@ -689,4 +689,12 @@ fn dock_ghost_btn(
         .help_above()
         .on_press(on_press)
         .child(text(label).font(ts(11.0, 550.0)).color(p.text_dim))
+}
+
+const fn format_key_slug(fmt: OutputFormat) -> &'static str {
+    match fmt {
+        OutputFormat::VideoGif => "vgif",
+        OutputFormat::Frames => "frames",
+        _ => fmt.extension(),
+    }
 }

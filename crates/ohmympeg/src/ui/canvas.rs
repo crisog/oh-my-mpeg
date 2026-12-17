@@ -237,14 +237,14 @@ fn loaded_canvas(s: &AppState, window_size: (f32, f32), p: &Palette) -> El {
             |out| format!("{} · {}", out.file.format.label(), format_bytes(out.file.file_bytes)),
         );
 
+        let side_checker = (!item.media_kind.is_video())
+            .then_some(s.checkerboard.as_ref())
+            .flatten();
+
         let left_card = build_framed_surface(
             "side-before-frame",
-            start_x,
-            card_y,
-            card_w,
-            card_h,
-            !item.media_kind.is_video(),
-            s.checkerboard.as_ref(),
+            [start_x, card_y, card_w, card_h],
+            side_checker,
             has_video_player,
             media_layer(
                 "side-before",
@@ -259,12 +259,8 @@ fn loaded_canvas(s: &AppState, window_size: (f32, f32), p: &Palette) -> El {
 
         let right_card = build_framed_surface(
             "side-after-frame",
-            start_x + card_w + SIDE_GAP,
-            card_y,
-            card_w,
-            card_h,
-            !item.media_kind.is_video(),
-            s.checkerboard.as_ref(),
+            [start_x + card_w + SIDE_GAP, card_y, card_w, card_h],
+            side_checker,
             has_video_player,
             media_layer(
                 "side-after",
@@ -467,14 +463,9 @@ fn loaded_canvas(s: &AppState, window_size: (f32, f32), p: &Palette) -> El {
     viewport
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_framed_surface(
     key: &'static str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    show_checker: bool,
+    rect: [f32; 4],
     checker: Option<&Image>,
     click_toggles_playback: bool,
     content: El,
@@ -482,8 +473,8 @@ fn build_framed_surface(
     let mut frame = el()
         .key(key)
         .transition(Transition::none())
-        .absolute(x, y)
-        .size(w, h)
+        .absolute(rect[0], rect[1])
+        .size(rect[2], rect[3])
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(srgba(0x0a0e15, 1.0))
@@ -496,7 +487,7 @@ fn build_framed_surface(
         });
     }
 
-    if show_checker && let Some(ck) = checker {
+    if let Some(ck) = checker {
         frame = frame.child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .pixels_tile(ck.pixels(), [14.0, 14.0])

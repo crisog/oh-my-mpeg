@@ -9,9 +9,7 @@ use ohmympeg_core::{
 };
 use rune::ImageCache;
 
-use crate::state::{
-    AppState, ConvertedOutput, JobStatus, QueueItem, ViewMode, spawn_video_player,
-};
+use crate::state::{AppState, ConvertedOutput, JobStatus, QueueItem, ViewMode};
 
 use super::theme;
 
@@ -42,7 +40,6 @@ fn image_probe(w: u32, h: u32, codec: &str, pix_fmt: &str, file_bytes: u64) -> M
         fps_x100: None,
         has_audio: false,
         audio_channels: None,
-        audio_codec: None,
     }
 }
 
@@ -57,7 +54,6 @@ fn sample_video_probe() -> MediaProbe {
         fps_x100: Some(3000),
         has_audio: true,
         audio_channels: Some(2),
-        audio_codec: Some(Box::from("aac")),
     }
 }
 
@@ -277,21 +273,10 @@ fn populate_converted_video(s: &mut AppState, mode: ViewMode) {
     s.view_mode = mode;
     s.split_ratio = 0.50;
 
-    // Optional real-clip override for headless dual-Player playback verification via env vars.
-    let real_src = std::env::var_os("OHMYMPEG_SCENE_VIDEO_BEFORE").map(PathBuf::from);
-    let real_out = std::env::var_os("OHMYMPEG_SCENE_VIDEO_AFTER").map(PathBuf::from);
-    let src_player = real_src
-        .as_deref()
-        .and_then(|p| spawn_video_player(p, s.waker.as_ref(), true));
-    let out_player = real_out
-        .as_deref()
-        .and_then(|p| spawn_video_player(p, s.waker.as_ref(), true));
-
     if let Some(first) = s.queue.first_mut() {
-        first.source_player = src_player;
         first.status = JobStatus::Done(Box::new(ConvertedOutput {
             file: ConvertedFile {
-                path: real_out.unwrap_or_else(|| PathBuf::from("/Users/studio/launch-demo.mp4")),
+                path: PathBuf::from("/Users/studio/launch-demo.mp4"),
                 format: OutputFormat::Mp4,
                 settings: done_settings,
                 width: Some(1920),
@@ -302,7 +287,7 @@ fn populate_converted_video(s: &mut AppState, mode: ViewMode) {
                 temp_preview_path: None,
             },
             preview_image: Some(after),
-            output_player: out_player,
+            output_player: None,
         }));
     }
 }

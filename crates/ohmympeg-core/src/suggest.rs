@@ -37,17 +37,6 @@ pub enum SourceKind {
     Other,
 }
 
-impl SourceKind {
-    pub const fn media_kind(self) -> MediaKind {
-        match self {
-            Self::Mp4 | Self::Mov | Self::Mkv | Self::WebM | Self::Avi | Self::VideoOther => {
-                MediaKind::Video
-            }
-            _ => MediaKind::Image,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputProfile {
     pub media_kind: MediaKind,
@@ -60,13 +49,12 @@ pub struct InputProfile {
     pub duration_ms: Option<u64>,
     pub fps_x100: Option<u32>,
     pub has_audio: bool,
-    pub audio_channels: Option<u8>,
 }
 
 impl InputProfile {
     pub fn from_item(path: &Path, source_bytes: u64, probe: Option<&MediaProbe>) -> Self {
         let kind = detect_source_kind(path, probe);
-        let media_kind = detect_media_kind(path).unwrap_or_else(|| kind.media_kind());
+        let media_kind = detect_media_kind(path).unwrap_or(MediaKind::Image);
         let width = probe.map(|p| p.width).filter(|&w| w > 0);
         let height = probe.map(|p| p.height).filter(|&h| h > 0);
         let has_alpha = if media_kind.is_video() {
@@ -93,7 +81,6 @@ impl InputProfile {
         } else {
             false
         };
-        let audio_channels = probe.and_then(|p| p.audio_channels);
         Self {
             media_kind,
             kind,
@@ -105,7 +92,6 @@ impl InputProfile {
             duration_ms,
             fps_x100,
             has_audio,
-            audio_channels,
         }
     }
 }
@@ -793,7 +779,6 @@ mod tests {
             fps_x100: None,
             has_audio: false,
             audio_channels: None,
-            audio_codec: None,
         }
     }
 
@@ -808,7 +793,6 @@ mod tests {
             fps_x100: Some(3000),
             has_audio,
             audio_channels: has_audio.then_some(2),
-            audio_codec: has_audio.then(|| Box::from("aac")),
         }
     }
 

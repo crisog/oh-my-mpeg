@@ -234,26 +234,20 @@ struct StreamDraft<'a> {
     channels: Option<u8>,
 }
 
-/// Parses `ffprobe` default key=value output (supporting both `[STREAM]`/`[FORMAT]` wrapped blocks
-/// for multi-stream video/audio files and legacy unwrapped single-stream image output).
+/// Parses `ffprobe -of default=noprint_wrappers=0` `[STREAM]` and `[FORMAT]` blocks.
 pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaProbe> {
     let mut video: Option<StreamDraft<'_>> = None;
     let mut audio: Option<StreamDraft<'_>> = None;
     let mut current: Option<StreamDraft<'_>> = None;
     let mut in_format = false;
-    let mut saw_wrappers = false;
 
     let mut size = None;
     let mut duration_ms = None;
-
-    // Legacy unwrapped fields (when `[STREAM]` markers are absent).
-    let mut legacy = StreamDraft::default();
 
     for raw in stdout.lines() {
         let line = raw.trim();
         match line {
             "[STREAM]" => {
-                saw_wrappers = true;
                 in_format = false;
                 current = Some(StreamDraft::default());
                 continue;
@@ -269,7 +263,6 @@ pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaPr
                 continue;
             }
             "[FORMAT]" => {
-                saw_wrappers = true;
                 in_format = true;
                 continue;
             }
@@ -284,23 +277,16 @@ pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaPr
             continue;
         };
 
-        if in_format || !saw_wrappers {
+        if in_format {
             match k {
                 "size" => size = v.parse::<u64>().ok(),
                 "duration" => duration_ms = parse_duration_secs_to_ms(v),
                 _ => {}
             }
+            continue;
         }
 
-        let target = if saw_wrappers {
-            match &mut current {
-                Some(st) => st,
-                None => continue,
-            }
-        } else {
-            &mut legacy
-        };
-
+        let Some(target) = &mut current else { continue };
         match k {
             "codec_type" if !v.is_empty() => target.codec_type = Some(v),
             "codec_name" if target.codec_name.is_none() && !v.is_empty() => {
@@ -312,14 +298,6 @@ pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaPr
             "avg_frame_rate" => target.fps_x100 = parse_rational_fps_x100(v),
             "channels" => target.channels = v.parse::<u8>().ok().filter(|&c| c > 0),
             _ => {}
-        }
-    }
-
-    if !saw_wrappers {
-        if legacy.codec_type == Some("audio") {
-            audio = Some(legacy);
-        } else {
-            video = Some(legacy);
         }
     }
 
@@ -339,9 +317,9 @@ pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaPr
         None => return None,
     };
 
-    let (has_audio, audio_channels, audio_codec) = match audio {
-        Some(a) => (true, a.channels, a.codec_name.map(Box::from)),
-        None => (false, None, None),
+    let (has_audio, audio_channels) = match audio {
+        Some(a) => (true, a.channels),
+        None => (false, None),
     };
 
     Some(MediaProbe {
@@ -354,7 +332,6 @@ pub fn parse_ffprobe_output(stdout: &str, fallback_bytes: u64) -> Option<MediaPr
         fps_x100,
         has_audio,
         audio_channels,
-        audio_codec,
     })
 }
 
@@ -443,7 +420,19 @@ mod tests {
 
     #[test]
     fn parses_real_ffprobe_key_value_output_and_rejects_missing_dimensions() {
-        let sample = "codec_name=mjpeg\nwidth=400\nheight=267\npix_fmt=yuvj420p\nformat_name=image2\nsize=25043\n";
+        let sample = "\
+[STREAM]
+codec_type=video
+codec_name=mjpeg
+width=400
+height=267
+pix_fmt=yuvj420p
+[/STREAM]
+[FORMAT]
+format_name=image2
+size=25043
+[/FORMAT]
+";
         let probe = parse_ffprobe_output(sample, 0).expect("valid probe");
         assert_eq!(probe.width, 400);
         assert_eq!(probe.height, 267);
@@ -452,7 +441,10 @@ mod tests {
         assert_eq!(probe.file_bytes, 25043);
         assert!(!probe.has_audio);
 
-        assert!(parse_ffprobe_output("codec_name=png\nwidth=0\nheight=100\n", 10).is_none());
+        assert!(
+            parse_ffprobe_output("[STREAM]\ncodec_type=video\nwidth=0\nheight=100\n[/STREAM]\n", 10)
+                .is_none()
+        );
     }
 
     #[test]
@@ -485,7 +477,6 @@ size=18400000
         assert_eq!(probe.duration_ms, Some(12_450));
         assert!(probe.has_audio);
         assert_eq!(probe.audio_channels, Some(2));
-        assert_eq!(probe.audio_codec.as_deref(), Some("aac"));
 
         let silent_sample = "\
 [STREAM]

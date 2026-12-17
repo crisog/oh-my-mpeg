@@ -582,13 +582,8 @@ fn build_frames_plan(
     ff_args.push(pattern.to_string_lossy().into_owned());
 
     // Archive steps may run from `tmp_root`, so staging output must be absolute.
-    let abs_staging = if staging_output.is_absolute() {
-        staging_output.clone()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&staging_output))
-            .unwrap_or_else(|_| staging_output.clone())
-    };
+    let abs_staging =
+        std::path::absolute(&staging_output).unwrap_or_else(|_| staging_output.clone());
 
     let archive_step = match settings.archive_format {
         ArchiveFormat::Zip => CommandStep {
@@ -730,7 +725,9 @@ pub fn format_cli_preview(
             .unwrap_or("ffmpeg");
         out.push_str(prog);
         for arg in &step.args {
-            if matches!(arg.as_str(), "-hide_banner" | "-loglevel" | "error" | "-quiet" | "-q") {
+            if matches!(arg.as_str(), "-hide_banner" | "-loglevel" | "error" | "-quiet")
+                || (prog == "zip" && arg == "-q")
+            {
                 continue;
             }
             let display_arg = if arg.as_str() == staging_str.as_ref()
@@ -957,5 +954,27 @@ mod tests {
         let mut buf = String::new();
         push_shell_quoted(&mut buf, "/tmp/my 'hero' shot.png");
         assert_eq!(buf, "'/tmp/my '\\''hero'\\'' shot.png'");
+    }
+
+    #[test]
+    fn cli_preview_preserves_cwebp_quality_flag_while_hiding_zip_quiet_flag() {
+        let tc = Toolchain::synthetic();
+        let webp_cli = format_cli_preview(
+            &tc,
+            Path::new("/tmp/photo.png"),
+            Path::new("/tmp/photo.webp"),
+            &ConvertSettings { format: OutputFormat::WebP, quality: 82, ..Default::default() },
+            None,
+        );
+        assert!(webp_cli.contains("cwebp -q 82"), "unexpected cwebp cli: {webp_cli}");
+
+        let zip_cli = format_cli_preview(
+            &tc,
+            Path::new("/tmp/clip.mov"),
+            Path::new("/tmp/clip-frames.zip"),
+            &ConvertSettings { format: OutputFormat::Frames, ..Default::default() },
+            None,
+        );
+        assert!(!zip_cli.contains(" -q "), "zip -q should be hidden: {zip_cli}");
     }
 }
